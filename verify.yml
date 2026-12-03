@@ -1,0 +1,545 @@
+---
+# Read-only verification of the hardened state.
+#
+#   ansible-playbook -i inventory.ini verify.yml
+#
+# Every check reads the live system (effective sshd configuration, firewall
+# status, running kernel values, ...) and is recorded as PASS, FAIL or SKIP.
+# A summary is printed at the end and the play fails if any check failed.
+# The check IDs are the ones listed in docs/controls.md.
+#
+# SKIP is only used in container mode, for the three things a container
+# cannot do: enable a firewall, load kernel parameters, run auditd.
+
+- name: Verify the baseline hardening
+  hosts: all
+  become: true
+  gather_facts: true
+  vars:
+    verify_results: []
+  tasks:
+    - name: Load the variables of the hardening role (no hardening task runs)
+      ansible.builtin.include_role:
+        name: hardening
+        tasks_from: load_defaults
+        public: true
+      tags: [always]
+
+    - name: Collect the list of installed packages
+      ansible.builtin.package_facts:
+        manager: apt
+      tags: [always]
+
+    # ----------------------------------------------------------------------
+    - name: Insecure packages
+      when: hardening_packages_enabled | bool
+      tags: [packages]
+      block:
+        - name: Packages | Record results
+          ansible.builtin.set_fact:
+            verify_results: "{{ verify_results + verify_new }}"
+          vars:
+            verify_found: "{{ hardening_packages_absent | intersect(ansible_facts.packages.keys() | list) }}"
+            verify_new:
+              - id: PKG-01
+                desc: No insecure legacy package is installed
+                status: "{{ (verify_found | length == 0) | ternary('pass', 'fail') }}"
+                detail: "{{ verify_found | join(', ') }}"
+
+    # ----------------------------------------------------------------------
+    - name: Login banner
+      when: hardening_banner_enabled | bool
+      tags: [banner]
+      block:
+        - name: Banner | Read /etc/issue.net
+          ansible.builtin.slurp:
+            src: /etc/issue.net
+          register: verify_issue_net
+          failed_when: false
+
+        - name: Banner | Record results
+          ansible.builtin.set_fact:
+            verify_results: "{{ verify_results + verify_new }}"
+          vars:
+            verify_new:
+              - id: BAN-01
+                desc: /etc/issue.net contains the configured banner
+                status: >-
+                  {{ ((verify_issue_net.content | default('') | b64decode | trim) == (hardening_banner_text | trim))
+                     | ternary('pass', 'fail') }}
+
+    # ----------------------------------------------------------------------
+    - name: SSH daemon
+      when: hardening_ssh_enabled | bool
+      tags: [ssh]
+      block:
+        # "sshd -T" prints the configuration sshd would really use, after all
+        # files and defaults are merged. Keywords are printed in lower case.
+        - name: SSH | Read the effective sshd configuration
+          ansible.builtin.command: /usr/sbin/sshd -T
+          register: verify_sshd
+          changed_when: false
+          failed_when: false
+          check_mode: false
+
+        # Without "state" or "enabled" this module changes nothing and only
+        # returns the unit's status.
+        - name: SSH | Check that the service is running
+          ansible.builtin.systemd_service:
+            name: ssh.service
+          register: verify_sshd_active
+          failed_when: false
+          check_mode: false
+
+        - name: SSH | Record results
+          ansible.builtin.set_fact:
+            verify_results: "{{ verify_results + verify_new }}"
+          vars:
+            verify_lines: "{{ verify_sshd.stdout_lines | default([]) | map('lower') | list }}"
+            verify_yes_no: "{{ hardening_ssh_password_authentication | bool | ternary('yes', 'no') }}"
+            verify_new:
+              - id: SSH-01
+                desc: "sshd: PermitRootLogin is {{ hardening_ssh_permit_root_login }}"
+                status: "{{ (('permitrootlogin ' ~ hardening_ssh_permit_root_login) in verify_lines) | ternary('pass', 'fail') }}"
+              - id: SSH-02
+                desc: "sshd: PasswordAuthentication and KbdInteractiveAuthentication are {{ verify_yes_no }}"
+                status: >-
+                  {{ (('passwordauthentication ' ~ verify_yes_no) in verify_lines
+                      and ('kbdinteractiveauthentication ' ~ verify_yes_no) in verify_lines)
+                     | ternary('pass', 'fail') }}
+              - id: SSH-03
+                desc: "sshd: empty passwords and host-based authentication are refused"
+                status: >-
+                  {{ ('permitemptypasswords no' in verify_lines and 'hostbasedauthentication no' in verify_lines)
+                     | ternary('pass', 'fail') }}
+              - id: SSH-04
+                desc: "sshd: MaxAuthTries is {{ hardening_ssh_max_auth_tries }}"
+                status: "{{ (('maxauthtries ' ~ hardening_ssh_max_auth_tries) in verify_lines) | ternary('pass', 'fail') }}"
+              - id: SSH-05
+                desc: "sshd: unresponsive clients are dropped (ClientAliveInterval/CountMax)"
+                status: >-
+                  {{ (('clientaliveinterval ' ~ hardening_ssh_client_alive_interval) in verify_lines
+                      and ('clientalivecountmax ' ~ hardening_ssh_client_alive_count_max) in verify_lines)
+                     | ternary('pass', 'fail') }}
+              - id: SSH-06
+                desc: "sshd: X11 forwarding is {{ hardening_ssh_x11_forwarding | bool | ternary('yes', 'no') }}"
+                status: >-
+                  {{ (('x11forwarding ' ~ (hardening_ssh_x11_forwarding | bool | ternary('yes', 'no'))) in verify_lines)
+                     | ternary('pass', 'fail') }}
+              - id: SSH-07
+                desc: "sshd: only the configured ciphers, MACs and key exchange algorithms are offered"
+                status: >-
+                  {{ (('ciphers ' ~ (hardening_ssh_ciphers | join(',') | lower)) in verify_lines
+                      and ('macs ' ~ (hardening_ssh_macs | join(',') | lower)) in verify_lines
+                      and ('kexalgorithms ' ~ (hardening_ssh_kex_algorithms | join(',') | lower)) in verify_lines)
+                     | ternary('pass', 'fail') }}
+              - id: SSH-08
+                desc: "The ssh service is active"
+                status: "{{ ((verify_sshd_active.status.ActiveState | default('')) == 'active') | ternary('pass', 'fail') }}"
+
+    # ----------------------------------------------------------------------
+    - name: Firewall
+      when: hardening_firewall_enabled | bool
+      tags: [firewall]
+      block:
+        - name: Firewall | Read the UFW status
+          ansible.builtin.command: ufw status verbose
+          register: verify_ufw
+          changed_when: false
+          failed_when: false
+          check_mode: false
+          when: not hardening_container_mode | bool
+
+        - name: Firewall | Record results
+          ansible.builtin.set_fact:
+            verify_results: "{{ verify_results + verify_new }}"
+          vars:
+            verify_out: "{{ verify_ufw.stdout | default('') }}"
+            verify_new:
+              - id: FW-01
+                desc: "The ufw package is installed"
+                status: "{{ ('ufw' in ansible_facts.packages) | ternary('pass', 'fail') }}"
+              - id: FW-02
+                desc: "UFW is active"
+                status: >-
+                  {{ 'skip' if (hardening_container_mode | bool) else
+                     (verify_out is search('Status: active')) | ternary('pass', 'fail') }}
+              - id: FW-03
+                desc: "UFW default policy for incoming traffic is {{ hardening_firewall_default_incoming }}"
+                status: >-
+                  {{ 'skip' if (hardening_container_mode | bool) else
+                     (verify_out is search('Default: ' ~ hardening_firewall_default_incoming ~ ' [(]incoming[)]'))
+                     | ternary('pass', 'fail') }}
+              - id: FW-04
+                desc: "UFW lets SSH in on port {{ hardening_ssh_port }}/tcp"
+                status: >-
+                  {{ 'skip' if (hardening_container_mode | bool) else
+                     (verify_out is search('^' ~ hardening_ssh_port ~ '/tcp +(ALLOW|LIMIT) IN', multiline=True))
+                     | ternary('pass', 'fail') }}
+
+    # ----------------------------------------------------------------------
+    - name: Unattended security upgrades
+      when: hardening_unattended_upgrades_enabled | bool
+      tags: [upgrades]
+      block:
+        # apt-config prints the value apt really uses after reading all files.
+        - name: Upgrades | Read the effective apt configuration
+          ansible.builtin.command: apt-config dump APT::Periodic
+          register: verify_apt_periodic
+          changed_when: false
+          failed_when: false
+          check_mode: false
+
+        - name: Upgrades | Check that the apt upgrade timer is enabled
+          ansible.builtin.systemd_service:
+            name: apt-daily-upgrade.timer
+          register: verify_apt_timer
+          failed_when: false
+          check_mode: false
+
+        - name: Upgrades | Record results
+          ansible.builtin.set_fact:
+            verify_results: "{{ verify_results + verify_new }}"
+          vars:
+            verify_out: "{{ verify_apt_periodic.stdout | default('') }}"
+            verify_new:
+              - id: UPG-01
+                desc: "The unattended-upgrades package is installed"
+                status: "{{ ('unattended-upgrades' in ansible_facts.packages) | ternary('pass', 'fail') }}"
+              - id: UPG-02
+                desc: "apt refreshes package lists and runs unattended-upgrade every day"
+                status: >-
+                  {{ ('APT::Periodic::Update-Package-Lists "1";' in verify_out
+                      and 'APT::Periodic::Unattended-Upgrade "1";' in verify_out)
+                     | ternary('pass', 'fail') }}
+              - id: UPG-03
+                desc: "apt-daily-upgrade.timer is enabled"
+                status: "{{ ((verify_apt_timer.status.UnitFileState | default('')) == 'enabled') | ternary('pass', 'fail') }}"
+
+    # ----------------------------------------------------------------------
+    - name: Kernel parameters
+      when: hardening_sysctl_enabled | bool
+      tags: [sysctl]
+      block:
+        - name: Sysctl | Read the hardening file
+          ansible.builtin.command: cat /etc/sysctl.d/60-hardening.conf
+          register: verify_sysctl_file
+          changed_when: false
+          failed_when: false
+          check_mode: false
+
+        # Prints one "key = value" line per key, from the running kernel.
+        - name: Sysctl | Read the live values from the kernel
+          ansible.builtin.command:
+            argv: "{{ ['sysctl'] + (hardening_sysctl_settings.keys() | list) }}"
+          register: verify_sysctl_live
+          changed_when: false
+          failed_when: false
+          check_mode: false
+          when: not hardening_container_mode | bool
+
+        - name: Sysctl | Record results
+          ansible.builtin.set_fact:
+            verify_results: "{{ verify_results + verify_new }}"
+          vars:
+            verify_items: "{{ hardening_sysctl_settings | dict2items }}"
+            # ["net.ipv4.tcp_syncookies = 1", ...]
+            verify_expected: >-
+              {{ verify_items | map(attribute='key') | zip(verify_items | map(attribute='value'))
+                 | map('join', ' = ') | list }}
+            verify_missing_file: "{{ verify_expected | difference(verify_sysctl_file.stdout_lines | default([])) }}"
+            verify_missing_live: "{{ verify_expected | difference(verify_sysctl_live.stdout_lines | default([])) }}"
+            verify_new:
+              - id: SYS-01
+                desc: "All {{ verify_expected | length }} kernel parameters are in /etc/sysctl.d/60-hardening.conf"
+                status: "{{ (verify_missing_file | length == 0) | ternary('pass', 'fail') }}"
+                detail: "{{ verify_missing_file | join(', ') }}"
+              - id: SYS-02
+                desc: "All {{ verify_expected | length }} kernel parameters are live in the running kernel"
+                status: >-
+                  {{ 'skip' if (hardening_container_mode | bool) else
+                     (verify_missing_live | length == 0) | ternary('pass', 'fail') }}
+                detail: "{{ '' if (hardening_container_mode | bool) else (verify_missing_live | join(', ')) }}"
+
+    # ----------------------------------------------------------------------
+    - name: Password and login policy
+      when: hardening_login_policy_enabled | bool
+      tags: [login]
+      block:
+        - name: Login | Read the managed settings from login.defs
+          ansible.builtin.command:
+            argv:
+              - grep
+              - -E
+              - "^({{ hardening_login_defs.keys() | join('|') }})[[:space:]]"
+              - /etc/login.defs
+          register: verify_login_defs
+          changed_when: false
+          failed_when: false
+          check_mode: false
+
+        - name: Login | Check that PAM calls pam_pwquality on password change
+          ansible.builtin.command: grep -E '^password.*pam_pwquality[.]so' /etc/pam.d/common-password
+          register: verify_pam_pwquality
+          changed_when: false
+          failed_when: false
+          check_mode: false
+
+        - name: Login | Read the password quality policy
+          ansible.builtin.command: grep -E '^(minlen|minclass)' /etc/security/pwquality.conf
+          register: verify_pwquality
+          changed_when: false
+          failed_when: false
+          check_mode: false
+
+        - name: Login | Read the idle shell timeout
+          ansible.builtin.command: cat /etc/profile.d/99-hardening-tmout.sh
+          register: verify_tmout
+          changed_when: false
+          failed_when: false
+          check_mode: false
+          when: hardening_shell_timeout | int > 0
+
+        - name: Login | Record results
+          ansible.builtin.set_fact:
+            verify_results: "{{ verify_results + verify_new + (verify_new_tmout if hardening_shell_timeout | int > 0 else []) }}"
+          vars:
+            verify_items: "{{ hardening_login_defs | dict2items }}"
+            # ["PASS_MAX_DAYS 365", ...] compared with the lines of the file,
+            # whitespace normalised to one space.
+            verify_expected: >-
+              {{ verify_items | map(attribute='key') | zip(verify_items | map(attribute='value'))
+                 | map('join', ' ') | list }}
+            verify_actual: "{{ verify_login_defs.stdout_lines | default([]) | map('split') | map('join', ' ') | list }}"
+            verify_missing: "{{ verify_expected | difference(verify_actual) }}"
+            verify_pwq: "{{ verify_pwquality.stdout_lines | default([]) }}"
+            verify_new:
+              - id: AUTH-01
+                desc: "login.defs has the configured password ageing and umask"
+                status: "{{ (verify_missing | length == 0) | ternary('pass', 'fail') }}"
+                detail: "{{ verify_missing | join(', ') }}"
+              - id: AUTH-02
+                desc: "pam_pwquality is enabled for password changes"
+                status: "{{ ((verify_pam_pwquality.rc | default(1)) == 0) | ternary('pass', 'fail') }}"
+              - id: AUTH-03
+                desc: >-
+                  Password policy: at least {{ hardening_pwquality_minlen }} characters
+                  from {{ hardening_pwquality_minclass }} classes
+                status: >-
+                  {{ (('minlen = ' ~ hardening_pwquality_minlen) in verify_pwq
+                      and ('minclass = ' ~ hardening_pwquality_minclass) in verify_pwq)
+                     | ternary('pass', 'fail') }}
+            verify_new_tmout:
+              - id: AUTH-04
+                desc: "Idle shells are closed after {{ hardening_shell_timeout }} seconds (TMOUT)"
+                status: >-
+                  {{ (('TMOUT=' ~ hardening_shell_timeout) in (verify_tmout.stdout_lines | default([])))
+                     | ternary('pass', 'fail') }}
+
+    # ----------------------------------------------------------------------
+    - name: File permissions
+      when: hardening_file_permissions_enabled | bool
+      tags: [permissions]
+      block:
+        - name: Permissions | Read the attributes of the sensitive paths
+          ansible.builtin.stat:
+            path: "{{ item.path }}"
+          loop: "{{ hardening_file_permissions }}"
+          loop_control:
+            label: "{{ item.path }}"
+          register: verify_perm
+
+        - name: Permissions | Record results
+          ansible.builtin.set_fact:
+            verify_results: "{{ verify_results + verify_new }}"
+          vars:
+            verify_existing: "{{ verify_perm.results | selectattr('stat.exists') | list }}"
+            # ["/etc/shadow root shadow 0640", ...] as configured, and as found
+            verify_expected: >-
+              {{ verify_existing | map(attribute='item.path')
+                 | zip(verify_existing | map(attribute='item.owner'),
+                       verify_existing | map(attribute='item.group'),
+                       verify_existing | map(attribute='item.mode'))
+                 | map('join', ' ') | list }}
+            verify_actual: >-
+              {{ verify_existing | map(attribute='item.path')
+                 | zip(verify_existing | map(attribute='stat.pw_name'),
+                       verify_existing | map(attribute='stat.gr_name'),
+                       verify_existing | map(attribute='stat.mode'))
+                 | map('join', ' ') | list }}
+            # Entries found on the system that differ from the configuration
+            verify_wrong: "{{ verify_actual | difference(verify_expected) }}"
+            verify_new:
+              - id: PERM-01
+                desc: "Sensitive files and cron directories have the configured owner, group and mode"
+                status: "{{ (verify_wrong | length == 0) | ternary('pass', 'fail') }}"
+                detail: "{{ verify_wrong | map('regex_replace', '^', 'found ') | join(', ') }}"
+
+    # ----------------------------------------------------------------------
+    - name: Kernel modules
+      when: hardening_kernel_modules_enabled | bool
+      tags: [modules]
+      block:
+        - name: Modules | Read the modprobe configuration
+          ansible.builtin.command: cat /etc/modprobe.d/hardening-blacklist.conf
+          register: verify_modprobe_file
+          changed_when: false
+          failed_when: false
+          check_mode: false
+
+        # Dry run: prints what modprobe would do, loads nothing.
+        - name: Modules | Ask modprobe what loading each module would do
+          ansible.builtin.command: "modprobe -n -v {{ item }}"
+          loop: "{{ hardening_kernel_modules_disabled }}"
+          register: verify_modprobe_dry
+          changed_when: false
+          failed_when: false
+          check_mode: false
+          when: not hardening_container_mode | bool
+
+        - name: Modules | Record results
+          ansible.builtin.set_fact:
+            verify_results: "{{ verify_results + verify_new }}"
+          vars:
+            # ["install cramfs /bin/false", ...]
+            verify_expected: >-
+              {{ ['install'] | product(hardening_kernel_modules_disabled) | map('join', ' ')
+                 | map('regex_replace', '$', ' /bin/false') | list }}
+            verify_missing: "{{ verify_expected | difference(verify_modprobe_file.stdout_lines | default([])) }}"
+            # Modules for which the dry run did not answer "install /bin/false"
+            verify_loadable: >-
+              {{ verify_modprobe_dry.results | rejectattr('stdout', 'match', 'install /bin/false')
+                 | map(attribute='item') | list }}
+            verify_new:
+              - id: MOD-01
+                desc: "All {{ verify_expected | length }} unused modules are disabled in /etc/modprobe.d"
+                status: "{{ (verify_missing | length == 0) | ternary('pass', 'fail') }}"
+                detail: "{{ verify_missing | join(', ') }}"
+              - id: MOD-02
+                desc: "modprobe refuses to load each of them (dry run)"
+                status: >-
+                  {{ 'skip' if (hardening_container_mode | bool) else
+                     (verify_loadable | length == 0) | ternary('pass', 'fail') }}
+                detail: "{{ '' if (hardening_container_mode | bool) else (verify_loadable | join(', ')) }}"
+
+    # ----------------------------------------------------------------------
+    - name: Audit daemon
+      when: hardening_auditd_enabled | bool
+      tags: [auditd]
+      block:
+        - name: Auditd | Read the rule file
+          ansible.builtin.command: cat /etc/audit/rules.d/50-hardening.rules
+          register: verify_audit_file
+          changed_when: false
+          failed_when: false
+          check_mode: false
+
+        - name: Auditd | Check that the service is running
+          ansible.builtin.systemd_service:
+            name: auditd.service
+          register: verify_auditd_active
+          failed_when: false
+          check_mode: false
+          when: not hardening_container_mode | bool
+
+        - name: Auditd | List the rules loaded in the kernel
+          ansible.builtin.command: auditctl -l
+          register: verify_auditctl
+          changed_when: false
+          failed_when: false
+          check_mode: false
+          when: not hardening_container_mode | bool
+
+        - name: Auditd | Record results
+          ansible.builtin.set_fact:
+            verify_results: "{{ verify_results + verify_new }}"
+          vars:
+            verify_keys: >-
+              {{ (hardening_auditd_syscall_rules | map(attribute='key') | list + ['identity']) | unique }}
+            # Keys that do not appear in the loaded rules / in the rule file
+            verify_keys_missing: "{{ verify_keys | reject('in', verify_auditctl.stdout | default('')) | list }}"
+            verify_keys_missing_file: "{{ verify_keys | reject('in', verify_audit_file.stdout | default('')) | list }}"
+            verify_new:
+              - id: AUD-01
+                desc: "The auditd package is installed"
+                status: "{{ ('auditd' in ansible_facts.packages) | ternary('pass', 'fail') }}"
+              - id: AUD-02
+                desc: "The rule file contains a rule for each audit key"
+                status: "{{ (verify_keys_missing_file | length == 0) | ternary('pass', 'fail') }}"
+                detail: "{{ verify_keys_missing_file | join(', ') }}"
+              - id: AUD-03
+                desc: "The auditd service is active"
+                status: >-
+                  {{ 'skip' if (hardening_container_mode | bool) else
+                     ((verify_auditd_active.status.ActiveState | default('')) == 'active') | ternary('pass', 'fail') }}
+              - id: AUD-04
+                desc: "The rules are loaded in the kernel (auditctl -l)"
+                status: >-
+                  {{ 'skip' if (hardening_container_mode | bool) else
+                     (verify_keys_missing | length == 0) | ternary('pass', 'fail') }}
+                detail: "{{ '' if (hardening_container_mode | bool) else (verify_keys_missing | join(', ')) }}"
+
+    # ----------------------------------------------------------------------
+    - name: Fail2ban
+      when: hardening_fail2ban_enabled | bool
+      tags: [fail2ban]
+      block:
+        - name: Fail2ban | Check that the service is running
+          ansible.builtin.systemd_service:
+            name: fail2ban.service
+          register: verify_f2b_active
+          failed_when: false
+          check_mode: false
+
+        # Asks the running fail2ban server, so it also proves the jail loaded.
+        - name: Fail2ban | Ask the server for the status of the sshd jail
+          ansible.builtin.command: fail2ban-client status sshd
+          register: verify_f2b_jail
+          changed_when: false
+          failed_when: false
+          check_mode: false
+
+        - name: Fail2ban | Record results
+          ansible.builtin.set_fact:
+            verify_results: "{{ verify_results + verify_new }}"
+          vars:
+            verify_new:
+              - id: F2B-01
+                desc: "The fail2ban service is active"
+                status: "{{ ((verify_f2b_active.status.ActiveState | default('')) == 'active') | ternary('pass', 'fail') }}"
+              - id: F2B-02
+                desc: "The sshd jail is loaded"
+                status: "{{ ((verify_f2b_jail.rc | default(1)) == 0) | ternary('pass', 'fail') }}"
+
+    # ----------------------------------------------------------------------
+    - name: Summary | Print one line per check
+      ansible.builtin.debug:
+        msg: "{{ (verify_text | default('', true)).splitlines() }}"
+      vars:
+        verify_text: |-
+          {% for r in verify_results %}
+          [{{ r.status | upper }}] {{ r.id }} {{ r.desc }}{% if r.detail | default('') | length > 0 %} -> {{ r.detail }}{% endif %}
+
+          {% endfor %}
+      tags: [always]
+
+    - name: Summary | Print the totals
+      ansible.builtin.debug:
+        msg: >-
+          {{ inventory_hostname }}:
+          {{ verify_results | selectattr('status', 'equalto', 'pass') | list | length }} passed,
+          {{ verify_results | selectattr('status', 'equalto', 'fail') | list | length }} failed,
+          {{ verify_results | selectattr('status', 'equalto', 'skip') | list | length }} skipped
+          (of {{ verify_results | length }} checks)
+      tags: [always]
+
+    - name: Summary | Fail the play if any check failed
+      ansible.builtin.assert:
+        that:
+          - verify_results | length > 0
+          - verify_results | selectattr('status', 'equalto', 'fail') | list | length == 0
+        fail_msg: >-
+          Failed checks:
+          {{ verify_results | selectattr('status', 'equalto', 'fail') | map(attribute='id') | join(', ') }}
+        success_msg: No check failed.
+      tags: [always]
