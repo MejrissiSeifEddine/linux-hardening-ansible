@@ -1,0 +1,8 @@
+---
+# Names that the distribution does not know are ignored by apt, so the same
+# list works on every supported release.
+- name: Packages | Remove insecure legacy packages
+  ansible.builtin.apt:
+    name: "{{ hardening_packages_absent }}"
+    state: absent
+    purge: true

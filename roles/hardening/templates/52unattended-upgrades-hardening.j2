@@ -1,0 +1,5 @@
+// Managed by Ansible (role: hardening). Local changes will be overwritten.
+// Read after the packaged 50unattended-upgrades, so these values win.
+Unattended-Upgrade::Remove-Unused-Dependencies "{{ hardening_unattended_remove_unused_dependencies | bool | ternary('true', 'false') }}";
+Unattended-Upgrade::Automatic-Reboot "{{ hardening_unattended_automatic_reboot | bool | ternary('true', 'false') }}";
+Unattended-Upgrade::Automatic-Reboot-Time "{{ hardening_unattended_automatic_reboot_time }}";

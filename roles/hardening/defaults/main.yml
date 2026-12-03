@@ -1,0 +1,259 @@
+---
+# Defaults for the hardening role. Every topic can be switched off on its own.
+
+# ---------------------------------------------------------------------------
+# Topic switches
+# ---------------------------------------------------------------------------
+hardening_packages_enabled: true
+hardening_banner_enabled: true
+hardening_ssh_enabled: true
+hardening_firewall_enabled: true
+hardening_unattended_upgrades_enabled: true
+hardening_sysctl_enabled: true
+hardening_login_policy_enabled: true
+hardening_file_permissions_enabled: true
+hardening_kernel_modules_enabled: true
+hardening_auditd_enabled: true
+hardening_fail2ban_enabled: true
+
+# ---------------------------------------------------------------------------
+# Container mode
+# ---------------------------------------------------------------------------
+# A container shares the kernel of its host, so the role must not (and usually
+# cannot) enable a firewall, load kernel parameters or start auditd in it.
+# In container mode the role still installs packages and writes configuration
+# files, but skips those three kernel-level actions. verify.yml reports the
+# matching checks as SKIP instead of PASS.
+# Detected from facts by default; set it to true or false to force it.
+hardening_container_types:
+  - docker
+  - podman
+  - containerd
+  - container
+  - lxc
+hardening_container_mode: >-
+  {{ (ansible_facts.virtualization_role | default('')) == 'guest'
+     and (ansible_facts.virtualization_type | default('')) in hardening_container_types }}
+
+# ---------------------------------------------------------------------------
+# Insecure packages to remove
+# ---------------------------------------------------------------------------
+hardening_packages_absent:
+  - telnet
+  - inetutils-telnet
+  - telnetd
+  - inetutils-telnetd
+  - rsh-client
+  - rsh-server
+  - nis
+  - talk
+  - talkd
+  - tftp
+  - tftpd
+  - xinetd
+
+# ---------------------------------------------------------------------------
+# Login banner (/etc/issue, /etc/issue.net and the SSH pre-login banner)
+# ---------------------------------------------------------------------------
+hardening_banner_text: |
+  Authorized use only. Activity on this system may be logged and monitored.
+
+# ---------------------------------------------------------------------------
+# SSH daemon
+# ---------------------------------------------------------------------------
+# The role does not move the SSH port. This value only tells the firewall and
+# fail2ban which port sshd is listening on.
+hardening_ssh_port: 22
+
+# "no", "prohibit-password" or "yes"
+hardening_ssh_permit_root_login: "no"
+
+# false = key-only logins. Protected by the lock-out guard below.
+hardening_ssh_password_authentication: false
+
+# Lock-out guard. Before password logins are disabled, the role checks that
+# this account has at least one public key in ~/.ssh/authorized_keys, and it
+# refuses to disable root logins if this account is root.
+# Default: the account that ran sudo, or the connecting account.
+hardening_ssh_lockout_guard: true
+hardening_ssh_key_check_user: "{{ ansible_facts.env.SUDO_USER | default(ansible_facts.user_id) }}"
+
+hardening_ssh_max_auth_tries: 4
+hardening_ssh_login_grace_time: 60
+# sshd closes a connection whose client stops answering keep-alive probes
+# after interval x count_max seconds.
+hardening_ssh_client_alive_interval: 300
+hardening_ssh_client_alive_count_max: 2
+hardening_ssh_x11_forwarding: false
+hardening_ssh_log_level: VERBOSE
+
+# Algorithms available in OpenSSH 8.9 (Ubuntu 22.04) and newer.
+hardening_ssh_ciphers:
+  - chacha20-poly1305@openssh.com
+  - aes256-gcm@openssh.com
+  - aes128-gcm@openssh.com
+  - aes256-ctr
+  - aes192-ctr
+  - aes128-ctr
+hardening_ssh_macs:
+  - hmac-sha2-512-etm@openssh.com
+  - hmac-sha2-256-etm@openssh.com
+hardening_ssh_kex_algorithms:
+  - sntrup761x25519-sha512@openssh.com
+  - curve25519-sha256
+  - curve25519-sha256@libssh.org
+  - diffie-hellman-group16-sha512
+  - diffie-hellman-group18-sha512
+
+# ---------------------------------------------------------------------------
+# Firewall (UFW)
+# ---------------------------------------------------------------------------
+hardening_firewall_default_incoming: deny
+hardening_firewall_default_outgoing: allow
+# "allow", or "limit" to let UFW rate-limit new SSH connections
+hardening_firewall_ssh_rule: allow
+hardening_firewall_logging: "low"
+# Extra inbound ports. "proto" defaults to tcp, "from" defaults to any.
+# Example:
+#   hardening_firewall_allowed_ports:
+#     - { port: 443, proto: tcp, comment: HTTPS }
+#     - { port: 5432, from: 10.0.0.0/24, comment: PostgreSQL from the app subnet }
+hardening_firewall_allowed_ports: []
+
+# ---------------------------------------------------------------------------
+# Unattended security upgrades
+# ---------------------------------------------------------------------------
+hardening_unattended_automatic_reboot: false
+hardening_unattended_automatic_reboot_time: "03:30"
+hardening_unattended_remove_unused_dependencies: true
+
+# ---------------------------------------------------------------------------
+# Kernel parameters (written to /etc/sysctl.d/60-hardening.conf)
+# ---------------------------------------------------------------------------
+# net.ipv4.ip_forward is deliberately not in this list: setting it to 0 breaks
+# routers and container hosts. Add it yourself if the server is neither.
+hardening_sysctl_settings:
+  # Drop packets whose source address could not be reached through the
+  # interface they arrived on (anti-spoofing).
+  net.ipv4.conf.all.rp_filter: 1
+  net.ipv4.conf.default.rp_filter: 1
+  # Survive SYN floods.
+  net.ipv4.tcp_syncookies: 1
+  # Ignore ICMP redirects and do not send them: a server is not a router.
+  net.ipv4.conf.all.accept_redirects: 0
+  net.ipv4.conf.default.accept_redirects: 0
+  net.ipv4.conf.all.secure_redirects: 0
+  net.ipv4.conf.default.secure_redirects: 0
+  net.ipv4.conf.all.send_redirects: 0
+  net.ipv4.conf.default.send_redirects: 0
+  net.ipv6.conf.all.accept_redirects: 0
+  net.ipv6.conf.default.accept_redirects: 0
+  # Refuse source-routed packets.
+  net.ipv4.conf.all.accept_source_route: 0
+  net.ipv4.conf.default.accept_source_route: 0
+  net.ipv6.conf.all.accept_source_route: 0
+  net.ipv6.conf.default.accept_source_route: 0
+  # Log packets with impossible addresses, ignore broadcast pings and bogus
+  # ICMP errors.
+  net.ipv4.conf.all.log_martians: 1
+  net.ipv4.conf.default.log_martians: 1
+  net.ipv4.icmp_echo_ignore_broadcasts: 1
+  net.ipv4.icmp_ignore_bogus_error_responses: 1
+  # Full address space layout randomisation.
+  kernel.randomize_va_space: 2
+  # Hide kernel pointers and the kernel log from unprivileged users.
+  kernel.kptr_restrict: 2
+  kernel.dmesg_restrict: 1
+  # A process may only ptrace its own children.
+  kernel.yama.ptrace_scope: 1
+  # No core dumps from setuid programs; protect links in sticky directories.
+  fs.suid_dumpable: 0
+  fs.protected_hardlinks: 1
+  fs.protected_symlinks: 1
+
+# ---------------------------------------------------------------------------
+# Password and login policy
+# ---------------------------------------------------------------------------
+# /etc/login.defs. These values apply to accounts created after the change.
+hardening_login_defs:
+  PASS_MAX_DAYS: 365
+  PASS_MIN_DAYS: 1
+  PASS_WARN_AGE: 14
+  UMASK: "027"
+
+# /etc/security/pwquality.conf (checked by pam_pwquality on password change)
+hardening_pwquality_minlen: 14
+hardening_pwquality_minclass: 3
+hardening_pwquality_maxrepeat: 3
+hardening_pwquality_dictcheck: true
+hardening_pwquality_enforce_for_root: true
+
+# Close idle interactive shells after this many seconds. 0 disables it.
+hardening_shell_timeout: 900
+
+# ---------------------------------------------------------------------------
+# Permissions on sensitive files. Paths that do not exist are skipped.
+# ---------------------------------------------------------------------------
+hardening_file_permissions:
+  - { path: /etc/passwd, owner: root, group: root, mode: "0644" }
+  - { path: /etc/group, owner: root, group: root, mode: "0644" }
+  - { path: /etc/shadow, owner: root, group: shadow, mode: "0640" }
+  - { path: /etc/gshadow, owner: root, group: shadow, mode: "0640" }
+  - { path: /etc/ssh/sshd_config, owner: root, group: root, mode: "0600" }
+  - { path: /etc/crontab, owner: root, group: root, mode: "0600" }
+  - { path: /etc/cron.d, owner: root, group: root, mode: "0700" }
+  - { path: /etc/cron.hourly, owner: root, group: root, mode: "0700" }
+  - { path: /etc/cron.daily, owner: root, group: root, mode: "0700" }
+  - { path: /etc/cron.weekly, owner: root, group: root, mode: "0700" }
+  - { path: /etc/cron.monthly, owner: root, group: root, mode: "0700" }
+
+# ---------------------------------------------------------------------------
+# Kernel modules that must not be loadable
+# ---------------------------------------------------------------------------
+# squashfs (needed by snap) and udf (used by some cloud provisioning media) are
+# deliberately left out. Add usb-storage if the server never needs USB disks.
+hardening_kernel_modules_disabled:
+  - cramfs
+  - freevxfs
+  - hfs
+  - hfsplus
+  - jffs2
+  - dccp
+  - sctp
+  - rds
+  - tipc
+
+# ---------------------------------------------------------------------------
+# auditd
+# ---------------------------------------------------------------------------
+# Files and directories to watch for writes and attribute changes.
+# Paths that do not exist on the server are left out of the rule file.
+hardening_auditd_watch_paths:
+  - { path: /etc/passwd, key: identity }
+  - { path: /etc/group, key: identity }
+  - { path: /etc/shadow, key: identity }
+  - { path: /etc/gshadow, key: identity }
+  - { path: /etc/sudoers, key: sudoers }
+  - { path: /etc/sudoers.d, key: sudoers }
+  - { path: /etc/ssh/sshd_config, key: sshd_config }
+  - { path: /etc/ssh/sshd_config.d, key: sshd_config }
+# System calls to record, per key.
+hardening_auditd_syscall_rules:
+  - { syscalls: "adjtimex,settimeofday,clock_settime", key: time_change }
+  - { syscalls: "sethostname,setdomainname", key: system_locale }
+  - { syscalls: "init_module,finit_module,delete_module", key: kernel_modules }
+# b64 covers 64-bit system calls, b32 the 32-bit compatibility interface.
+hardening_auditd_arches:
+  - b64
+  - b32
+
+# ---------------------------------------------------------------------------
+# fail2ban (SSH jail)
+# ---------------------------------------------------------------------------
+hardening_fail2ban_maxretry: 5
+hardening_fail2ban_findtime: 10m
+hardening_fail2ban_bantime: 1h
+# Addresses that are never banned (space separated in the rendered file).
+hardening_fail2ban_ignoreip:
+  - 127.0.0.1/8
+  - "::1"

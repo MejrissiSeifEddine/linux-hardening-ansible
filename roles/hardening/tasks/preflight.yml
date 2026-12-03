@@ -1,0 +1,26 @@
+---
+- name: Preflight | Stop on unsupported systems
+  ansible.builtin.assert:
+    that:
+      - ansible_facts.os_family == 'Debian'
+      - ansible_facts.service_mgr == 'systemd'
+    fail_msg: >-
+      This role only supports Debian-family systems running systemd
+      (written for Ubuntu 22.04/24.04 and Debian 12). Found
+      {{ ansible_facts.distribution | default('unknown') }}
+      {{ ansible_facts.distribution_version | default('') }}
+      with service manager {{ ansible_facts.service_mgr | default('unknown') }}.
+    quiet: true
+
+- name: Preflight | Report container mode
+  ansible.builtin.debug:
+    msg: >-
+      Container mode is on: the firewall is not enabled, kernel parameters are
+      not loaded and auditd is not started. Their configuration files are
+      still written.
+  when: hardening_container_mode | bool
+
+- name: Preflight | Refresh the apt cache if it is older than one hour
+  ansible.builtin.apt:
+    update_cache: true
+    cache_valid_time: 3600

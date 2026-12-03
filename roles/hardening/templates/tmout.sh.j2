@@ -1,0 +1,4 @@
+# Managed by Ansible (role: hardening). Local changes will be overwritten.
+# Close an interactive shell that has been idle for this many seconds.
+TMOUT={{ hardening_shell_timeout | int }}
+export TMOUT

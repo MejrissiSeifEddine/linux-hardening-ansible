@@ -1,0 +1,18 @@
+---
+- name: Sysctl | Install procps (provides the sysctl command)
+  ansible.builtin.apt:
+    name: procps
+    state: present
+  register: hardening_sysctl_packages
+
+# The file is always written so that the values are applied at every boot.
+# The handler loads them into the running kernel, except in container mode.
+- name: Sysctl | Install the kernel parameter file
+  ansible.builtin.template:
+    src: sysctl_hardening.conf.j2
+    dest: /etc/sysctl.d/60-hardening.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Load kernel parameters
+  when: not (ansible_check_mode and hardening_sysctl_packages is changed)

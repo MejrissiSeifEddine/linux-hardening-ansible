@@ -1,0 +1,41 @@
+---
+# Installing libpam-pwquality also registers pam_pwquality in
+# /etc/pam.d/common-password (done by the package through pam-auth-update).
+- name: Login | Install the password quality PAM module
+  ansible.builtin.apt:
+    name: libpam-pwquality
+    state: present
+  register: hardening_login_packages
+
+- name: Login | Set password ageing and default umask in login.defs
+  ansible.builtin.lineinfile:
+    path: /etc/login.defs
+    regexp: '^{{ item.key }}\s'
+    line: "{{ item.key }}\t{{ item.value }}"
+  loop: "{{ hardening_login_defs | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}={{ item.value }}"
+
+- name: Login | Install the password quality policy
+  ansible.builtin.template:
+    src: pwquality.conf.j2
+    dest: /etc/security/pwquality.conf
+    owner: root
+    group: root
+    mode: "0644"
+  when: not (ansible_check_mode and hardening_login_packages is changed)
+
+- name: Login | Install the idle shell timeout
+  ansible.builtin.template:
+    src: tmout.sh.j2
+    dest: /etc/profile.d/99-hardening-tmout.sh
+    owner: root
+    group: root
+    mode: "0644"
+  when: hardening_shell_timeout | int > 0
+
+- name: Login | Remove the idle shell timeout when it is disabled
+  ansible.builtin.file:
+    path: /etc/profile.d/99-hardening-tmout.sh
+    state: absent
+  when: hardening_shell_timeout | int == 0

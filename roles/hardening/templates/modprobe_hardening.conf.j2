@@ -1,0 +1,7 @@
+# Managed by Ansible (role: hardening). Local changes will be overwritten.
+# "install <module> /bin/false" makes every attempt to load the module fail.
+# "blacklist" also stops it from being loaded automatically by an alias.
+{% for module in hardening_kernel_modules_disabled %}
+install {{ module }} /bin/false
+blacklist {{ module }}
+{% endfor %}

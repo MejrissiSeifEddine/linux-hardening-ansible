@@ -1,0 +1,14 @@
+## Managed by Ansible (role: hardening). Local changes will be overwritten.
+## Loaded by "augenrules --load" together with the other files in rules.d.
+
+## Writes and attribute changes on sensitive files
+{% for result in hardening_auditd_watch_stat.results if result.stat.exists %}
+-w {{ result.item.path }} -p wa -k {{ result.item.key }}
+{% endfor %}
+
+## System calls
+{% for rule in hardening_auditd_syscall_rules %}
+{% for arch in hardening_auditd_arches %}
+-a always,exit -F arch={{ arch }} -S {{ rule.syscalls }} -k {{ rule.key }}
+{% endfor %}
+{% endfor %}

@@ -1,0 +1,20 @@
+---
+galaxy_info:
+  role_name: hardening
+  namespace: mejrissiseifeddine
+  author: Seif Eddine Mejrissi
+  description: Baseline hardening for Ubuntu and Debian servers (personal learning project)
+  license: MIT
+  min_ansible_version: "2.16"
+  platforms:
+    - name: Ubuntu
+      versions:
+        - jammy
+        - noble
+    - name: Debian
+      versions:
+        - bookworm
+  galaxy_tags:
+    - security
+    - hardening
+dependencies: []

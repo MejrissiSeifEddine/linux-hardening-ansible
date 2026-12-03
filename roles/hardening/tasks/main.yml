@@ -1,0 +1,63 @@
+---
+# Entry point of the role. Each topic lives in its own file, can be switched
+# off with a variable from defaults/main.yml and can be selected with a tag,
+# for example: ansible-playbook playbook.yml --tags ssh,firewall
+
+- name: Preflight checks
+  ansible.builtin.import_tasks: preflight.yml
+  tags: [always]
+
+- name: Remove insecure packages
+  ansible.builtin.import_tasks: packages.yml
+  when: hardening_packages_enabled | bool
+  tags: [packages]
+
+- name: Login banner
+  ansible.builtin.import_tasks: banner.yml
+  when: hardening_banner_enabled | bool
+  tags: [banner]
+
+- name: SSH daemon
+  ansible.builtin.import_tasks: ssh.yml
+  when: hardening_ssh_enabled | bool
+  tags: [ssh]
+
+- name: Firewall
+  ansible.builtin.import_tasks: firewall.yml
+  when: hardening_firewall_enabled | bool
+  tags: [firewall]
+
+- name: Unattended security upgrades
+  ansible.builtin.import_tasks: unattended_upgrades.yml
+  when: hardening_unattended_upgrades_enabled | bool
+  tags: [upgrades]
+
+- name: Kernel parameters
+  ansible.builtin.import_tasks: sysctl.yml
+  when: hardening_sysctl_enabled | bool
+  tags: [sysctl]
+
+- name: Password and login policy
+  ansible.builtin.import_tasks: login_policy.yml
+  when: hardening_login_policy_enabled | bool
+  tags: [login]
+
+- name: File permissions
+  ansible.builtin.import_tasks: file_permissions.yml
+  when: hardening_file_permissions_enabled | bool
+  tags: [permissions]
+
+- name: Kernel modules
+  ansible.builtin.import_tasks: kernel_modules.yml
+  when: hardening_kernel_modules_enabled | bool
+  tags: [modules]
+
+- name: Audit daemon
+  ansible.builtin.import_tasks: auditd.yml
+  when: hardening_auditd_enabled | bool
+  tags: [auditd]
+
+- name: Fail2ban
+  ansible.builtin.import_tasks: fail2ban.yml
+  when: hardening_fail2ban_enabled | bool
+  tags: [fail2ban]

@@ -1,0 +1,9 @@
+---
+# Does nothing on purpose. verify.yml includes the role with
+# "tasks_from: load_defaults" so that it reads the same variables as the role
+# (defaults plus whatever the inventory overrides) without running any
+# hardening task.
+- name: Role variables are loaded
+  ansible.builtin.debug:
+    msg: Variables of the hardening role are loaded, no change is made.
+    verbosity: 1

@@ -1,0 +1,49 @@
+---
+- name: Firewall | Install UFW
+  ansible.builtin.apt:
+    name: ufw
+    state: present
+  register: hardening_firewall_packages
+
+# UFW programs the packet filter of the running kernel. A container shares
+# its host's kernel, so nothing is activated in container mode.
+- name: Firewall | Configure and enable UFW
+  when:
+    - not hardening_container_mode | bool
+    - not (ansible_check_mode and hardening_firewall_packages is changed)
+  block:
+    # The SSH rule is added before the default policy and before the firewall
+    # is switched on, so the current session is never cut.
+    - name: Firewall | Allow SSH
+      community.general.ufw:
+        rule: "{{ hardening_firewall_ssh_rule }}"
+        port: "{{ hardening_ssh_port | string }}"
+        proto: tcp
+        comment: SSH
+
+    - name: Firewall | Allow the configured extra ports
+      community.general.ufw:
+        rule: allow
+        port: "{{ item.port | string }}"
+        proto: "{{ item.proto | default('tcp') }}"
+        from_ip: "{{ item.from | default('any') }}"
+        comment: "{{ item.comment | default(omit) }}"
+      loop: "{{ hardening_firewall_allowed_ports }}"
+
+    - name: Firewall | Set the default policy for incoming traffic
+      community.general.ufw:
+        direction: incoming
+        default: "{{ hardening_firewall_default_incoming }}"
+
+    - name: Firewall | Set the default policy for outgoing traffic
+      community.general.ufw:
+        direction: outgoing
+        default: "{{ hardening_firewall_default_outgoing }}"
+
+    - name: Firewall | Set the logging level
+      community.general.ufw:
+        logging: "{{ hardening_firewall_logging }}"
+
+    - name: Firewall | Enable UFW now and at boot
+      community.general.ufw:
+        state: enabled

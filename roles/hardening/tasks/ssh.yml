@@ -1,0 +1,114 @@
+---
+# --- Lock-out guard --------------------------------------------------------
+# These checks run before anything is changed. They only read.
+
+- name: SSH | Guard - refuse to disable root login when root is the only way in
+  ansible.builtin.assert:
+    that:
+      - hardening_ssh_key_check_user != 'root' or hardening_ssh_permit_root_login != 'no'
+    fail_msg: >-
+      Refusing to set PermitRootLogin no: the account used for this run is
+      root, so you would lose SSH access. Create a personal sudo account with
+      an SSH key and connect with it, or set hardening_ssh_key_check_user to
+      that account, or set hardening_ssh_permit_root_login to
+      prohibit-password.
+    quiet: true
+  when: hardening_ssh_lockout_guard | bool
+
+- name: SSH | Guard - check that an authorized key exists
+  when:
+    - hardening_ssh_lockout_guard | bool
+    - not hardening_ssh_password_authentication | bool
+  block:
+    - name: SSH | Guard - look up the home directory of the checked account
+      ansible.builtin.getent:
+        database: passwd
+        key: "{{ hardening_ssh_key_check_user }}"
+
+    - name: SSH | Guard - look for the authorized_keys file
+      ansible.builtin.stat:
+        path: "{{ ansible_facts.getent_passwd[hardening_ssh_key_check_user][4] }}/.ssh/authorized_keys"
+      register: hardening_ssh_authorized_keys_stat
+
+    - name: SSH | Guard - read the authorized_keys file
+      ansible.builtin.slurp:
+        src: "{{ hardening_ssh_authorized_keys_stat.stat.path }}"
+      register: hardening_ssh_authorized_keys
+      when: hardening_ssh_authorized_keys_stat.stat.exists
+
+    - name: SSH | Guard - refuse to disable password logins without a key
+      ansible.builtin.assert:
+        that:
+          - hardening_ssh_authorized_keys_stat.stat.exists
+          - hardening_ssh_authorized_key_lines | length > 0
+        fail_msg: >-
+          Refusing to disable SSH password authentication: no public key found
+          in ~{{ hardening_ssh_key_check_user }}/.ssh/authorized_keys.
+          Install one first (ssh-copy-id), or keep password logins with
+          hardening_ssh_password_authentication=true.
+        quiet: true
+      vars:
+        # Lines that are not comments and that contain "<key type> <base64>"
+        hardening_ssh_authorized_key_lines: >-
+          {{ (hardening_ssh_authorized_keys.content | default('') | b64decode).splitlines()
+             | reject('match', ' *#')
+             | select('search', '(ssh-(ed25519|rsa)|ecdsa-sha2-|sk-(ssh|ecdsa)-)[^ ]* +[A-Za-z0-9+/]{20,}')
+             | list }}
+
+# --- Configuration ---------------------------------------------------------
+
+- name: SSH | Install the OpenSSH server
+  ansible.builtin.apt:
+    name: openssh-server
+    state: present
+  register: hardening_ssh_packages
+
+# In check mode a package that is not installed yet has no configuration
+# directory to preview, so the rest is skipped in that one case.
+- name: SSH | Configure the daemon
+  when: not (ansible_check_mode and hardening_ssh_packages is changed)
+  block:
+    # "sshd -t" needs this directory. It is normally created when the service
+    # starts, which has not happened yet on a freshly installed system.
+    - name: SSH | Make sure the privilege separation directory exists
+      ansible.builtin.file:
+        path: /run/sshd
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: SSH | Make sure the drop-in directory exists
+      ansible.builtin.file:
+        path: /etc/ssh/sshd_config.d
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: SSH | Make sure sshd_config reads the drop-in directory first
+      ansible.builtin.lineinfile:
+        path: /etc/ssh/sshd_config
+        regexp: '^\s*Include\s+/etc/ssh/sshd_config\.d/\*\.conf\s*$'
+        line: Include /etc/ssh/sshd_config.d/*.conf
+        insertbefore: BOF
+        validate: /usr/sbin/sshd -t -f %s
+      notify: Restart ssh
+
+    # sshd keeps the first value it reads for each keyword. The file name
+    # starts with 00 so that it is read before any other drop-in (cloud
+    # images ship 50-cloud-init.conf, which can turn password logins back on).
+    - name: SSH | Install the hardening drop-in
+      ansible.builtin.template:
+        src: sshd_hardening.conf.j2
+        dest: /etc/ssh/sshd_config.d/00-hardening.conf
+        owner: root
+        group: root
+        mode: "0600"
+        validate: /usr/sbin/sshd -t -f %s
+      notify: Restart ssh
+
+    - name: SSH | Make sure the service is running
+      ansible.builtin.service:
+        name: ssh
+        state: started

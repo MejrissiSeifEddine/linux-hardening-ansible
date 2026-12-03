@@ -1,0 +1,17 @@
+---
+- name: Modules | Install kmod (provides modprobe and /etc/modprobe.d)
+  ansible.builtin.apt:
+    name: kmod
+    state: present
+  register: hardening_modules_packages
+
+# This only writes a configuration file. It stops future loads of the listed
+# modules; a module that is already loaded stays loaded until the next reboot.
+- name: Modules | Block unused filesystem and network protocol modules
+  ansible.builtin.template:
+    src: modprobe_hardening.conf.j2
+    dest: /etc/modprobe.d/hardening-blacklist.conf
+    owner: root
+    group: root
+    mode: "0644"
+  when: not (ansible_check_mode and hardening_modules_packages is changed)

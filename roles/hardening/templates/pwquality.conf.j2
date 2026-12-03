@@ -1,0 +1,15 @@
+# Managed by Ansible (role: hardening). Local changes will be overwritten.
+# Read by pam_pwquality when a password is set or changed.
+
+# Minimum length
+minlen = {{ hardening_pwquality_minlen }}
+# Minimum number of character classes (lower, upper, digit, other)
+minclass = {{ hardening_pwquality_minclass }}
+# Maximum number of identical consecutive characters
+maxrepeat = {{ hardening_pwquality_maxrepeat }}
+# Reject passwords found in the cracklib dictionary
+dictcheck = {{ hardening_pwquality_dictcheck | bool | ternary(1, 0) }}
+{% if hardening_pwquality_enforce_for_root | bool %}
+# Apply the same rules when root sets a password
+enforce_for_root
+{% endif %}

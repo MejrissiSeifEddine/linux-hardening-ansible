@@ -1,0 +1,28 @@
+---
+# python3-systemd lets fail2ban read the systemd journal. Debian 12 and
+# Ubuntu 24.04 no longer write /var/log/auth.log by default.
+- name: Fail2ban | Install fail2ban
+  ansible.builtin.apt:
+    name:
+      - fail2ban
+      - python3-systemd
+    state: present
+  register: hardening_fail2ban_packages
+
+- name: Fail2ban | Configure the SSH jail
+  when: not (ansible_check_mode and hardening_fail2ban_packages is changed)
+  block:
+    - name: Fail2ban | Install the jail configuration
+      ansible.builtin.template:
+        src: fail2ban_jail.local.j2
+        dest: /etc/fail2ban/jail.d/hardening.local
+        owner: root
+        group: root
+        mode: "0644"
+      notify: Restart fail2ban
+
+    - name: Fail2ban | Enable and start the service
+      ansible.builtin.service:
+        name: fail2ban
+        enabled: true
+        state: started
