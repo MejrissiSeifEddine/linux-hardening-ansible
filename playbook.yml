@@ -1,0 +1,9 @@
+---
+# Apply the baseline. Always preview first:
+#   ansible-playbook -i inventory.ini playbook.yml --check --diff
+- name: Apply baseline hardening
+  hosts: all
+  become: true
+  gather_facts: true
+  roles:
+    - role: hardening
