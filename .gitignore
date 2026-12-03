@@ -1,4 +1,4 @@
-inventory.ini
+/inventory.ini
 *.retry
 .ansible/
 .venv/
