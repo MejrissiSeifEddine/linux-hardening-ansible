@@ -1,0 +1,5 @@
+---
+# Only one module comes from outside ansible-core: community.general.ufw
+collections:
+  - name: community.general
+    version: "11.4.10"

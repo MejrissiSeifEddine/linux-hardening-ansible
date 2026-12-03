@@ -1,0 +1,22 @@
+---
+extends: default
+
+ignore: |
+  .ansible/
+  .venv/
+
+rules:
+  line-length:
+    max: 140
+  # The settings below are the ones ansible-lint expects.
+  comments:
+    min-spaces-from-content: 1
+  comments-indentation: false
+  braces:
+    max-spaces-inside: 1
+  octal-values:
+    forbid-implicit-octal: true
+    forbid-explicit-octal: true
+  # "on:" in the GitHub workflow is a key, not a boolean.
+  truthy:
+    check-keys: false

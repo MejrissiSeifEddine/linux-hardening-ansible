@@ -1,0 +1,4 @@
+# Tools used by the lint job in .github/workflows/ci.yml
+ansible-core==2.22.1
+ansible-lint==26.11.1
+yamllint==1.38.0

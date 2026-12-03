@@ -1,0 +1,8 @@
+---
+# Strictest built-in profile. No rule is skipped.
+profile: production
+
+exclude_paths:
+  - .github/
+  - .ansible/
+  - .venv/
