@@ -1,0 +1,11 @@
+---
+# Extra variables for the CI convergence job (see .github/workflows/ci.yml).
+
+# Forced on rather than relying on detection: the test container is
+# privileged (systemd needs it), and it must never touch the kernel settings
+# of the CI runner it shares a kernel with.
+hardening_container_mode: true
+
+# The job creates this account and gives it an SSH key, so the lock-out guard
+# has a real account to check.
+hardening_ssh_key_check_user: ci

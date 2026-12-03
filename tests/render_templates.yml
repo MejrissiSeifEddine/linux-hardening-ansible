@@ -1,0 +1,40 @@
+---
+# Renders every template of the role with its default variables into a
+# directory, without touching the system. Used by the lint job to catch
+# template errors early:
+#   ansible-playbook tests/render_templates.yml -e render_dir=/tmp/rendered
+- name: Render the role templates with default values
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  become: false
+  vars:
+    render_dir: /tmp/hardening-rendered
+  tasks:
+    - name: Load the role defaults
+      ansible.builtin.include_vars:
+        file: ../roles/hardening/defaults/main.yml
+
+    - name: Create the output directory
+      ansible.builtin.file:
+        path: "{{ render_dir }}"
+        state: directory
+        mode: "0755"
+
+    # Same read-only lookup the role does before writing the audit rules.
+    - name: Check which audit watch paths exist here
+      ansible.builtin.stat:
+        path: "{{ item.path }}"
+      loop: "{{ hardening_auditd_watch_paths }}"
+      loop_control:
+        label: "{{ item.path }}"
+      register: hardening_auditd_watch_stat
+
+    - name: Render each template
+      ansible.builtin.template:
+        src: "{{ item }}"
+        dest: "{{ render_dir }}/{{ item | basename | regex_replace('[.]j2$', '') }}"
+        mode: "0644"
+      loop: "{{ query('ansible.builtin.fileglob', '../roles/hardening/templates/*.j2') | sort }}"
+      loop_control:
+        label: "{{ item | basename }}"

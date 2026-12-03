@@ -1,0 +1,161 @@
+---
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    # "shell: bash" makes GitHub run steps with "set -eo pipefail".
+    shell: bash
+
+jobs:
+  lint:
+    name: Lint and syntax
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install the lint tools
+        run: python -m pip install -r requirements-dev.txt
+
+      - name: Install the Ansible collection
+        run: ansible-galaxy collection install -r requirements.yml
+
+      - name: yamllint
+        run: yamllint .
+
+      - name: ansible-lint
+        run: ansible-lint
+
+      - name: Syntax check
+        run: |
+          ansible-playbook -i inventory.example.ini playbook.yml --syntax-check
+          ansible-playbook -i inventory.example.ini verify.yml --syntax-check
+
+      - name: Render every template with the default variables
+        run: ansible-playbook tests/render_templates.yml -e render_dir="$RUNNER_TEMP/rendered"
+
+  converge:
+    name: Converge on ${{ matrix.distro }}
+    needs: lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        distro:
+          - ubuntu2404
+          - ubuntu2204
+          - debian12
+    env:
+      # Ansible runs inside the container, with the repository mounted at /repo.
+      RUN: docker exec --workdir /repo target
+      PLAY: >-
+        docker exec --workdir /repo target
+        ansible-playbook -i tests/inventory.ini -e @tests/container-vars.yml
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      # The image runs systemd as PID 1, which needs a privileged container.
+      # That is why tests/container-vars.yml forces hardening_container_mode:
+      # the role must not touch the kernel of the runner.
+      - name: Start a systemd container
+        run: |
+          docker run --detach --name target \
+            --privileged --cgroupns=host \
+            --volume /sys/fs/cgroup:/sys/fs/cgroup:rw \
+            --volume "$PWD":/repo:ro \
+            "geerlingguy/docker-${{ matrix.distro }}-ansible:latest"
+
+      - name: Wait for systemd to finish booting
+        run: |
+          for attempt in $(seq 1 60); do
+            state="$(docker exec target systemctl is-system-running 2>/dev/null || true)"
+            echo "attempt ${attempt}: ${state:-no answer yet}"
+            case "$state" in
+              running|degraded) exit 0 ;;
+            esac
+            sleep 2
+          done
+          echo "systemd still reports '${state}' after two minutes, continuing anyway"
+
+      - name: Show versions and install the collection
+        run: |
+          $RUN ansible --version
+          $RUN ansible-galaxy collection install -r requirements.yml
+
+      - name: Create the test account (no SSH key yet)
+        run: docker exec target useradd --create-home --shell /bin/bash ci
+
+      # The account has no authorized key, so the role must stop before it
+      # changes anything about SSH.
+      - name: Lock-out guard must refuse to run without an SSH key
+        run: |
+          if $PLAY playbook.yml --tags ssh > guard.log 2>&1; then
+            cat guard.log
+            echo "The playbook should have failed: the account has no SSH key."
+            exit 1
+          fi
+          cat guard.log
+          grep -q "Refusing to disable SSH password authentication" guard.log
+
+      - name: Give the test account an SSH key
+        run: |
+          ssh-keygen -q -t ed25519 -N '' -f "$RUNNER_TEMP/ci_key"
+          docker exec target install -d -m 0700 -o ci -g ci /home/ci/.ssh
+          docker cp "$RUNNER_TEMP/ci_key.pub" target:/home/ci/.ssh/authorized_keys
+          docker exec target chown ci:ci /home/ci/.ssh/authorized_keys
+          docker exec target chmod 0600 /home/ci/.ssh/authorized_keys
+
+      - name: Converge (first run)
+        run: $PLAY playbook.yml --diff
+
+      - name: Idempotence (second run must report changed=0)
+        run: |
+          $PLAY playbook.yml | tee idempotence.log
+          grep -Eq 'changed=0 +unreachable=0 +failed=0' idempotence.log
+
+      - name: Verify
+        run: $PLAY verify.yml
+
+      # Real logins from the runner to the container, over the Docker bridge.
+      - name: SSH - key login works, password login is refused
+        run: |
+          ip="$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' target)"
+          opts=(-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=10)
+
+          ssh "${opts[@]}" -i "$RUNNER_TEMP/ci_key" "ci@${ip}" true
+          echo "Key login: accepted"
+
+          if ssh "${opts[@]}" -o PubkeyAuthentication=no "ci@${ip}" true 2> denied.log; then
+            echo "A login without a key should have been refused."
+            exit 1
+          fi
+          cat denied.log
+          grep -q "Permission denied (publickey)" denied.log
+          echo "Login without a key: refused, only publickey is offered"
+
+      - name: Show service state on failure
+        if: failure()
+        run: |
+          docker exec target systemctl --no-pager --failed || true
+          docker exec target journalctl --no-pager -n 100 || true
